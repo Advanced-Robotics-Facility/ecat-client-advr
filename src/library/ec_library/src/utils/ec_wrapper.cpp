@@ -1,5 +1,5 @@
 #include "utils/ec_wrapper.h"
-#include "utils/ec_heap_monitor.h"
+#include <tools_utils/heap_monitor.h>
 
 //Power board
 PwrStatusMap pow_status_map;

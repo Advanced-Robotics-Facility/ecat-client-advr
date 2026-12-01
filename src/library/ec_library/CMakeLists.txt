@@ -51,6 +51,12 @@ target_link_libraries(ec_api_library
     matlogger2::matlogger2
     )
 
+if(ENABLE_HEAP_MONITOR)
+    target_link_libraries(ec_api_library
+        INTERFACE
+        ecat_master::heap_monitor_tool
+        )
+endif()
 
 # compile ecat library test
 add_library(${PROJECT_NAME} STATIC
@@ -61,22 +67,6 @@ add_library(${PROJECT_NAME} STATIC
             src/utils/ec_utils.cpp
             src/utils/ec_wrapper.cpp)
 
-if(ENABLE_HEAP_MONITOR)
-    target_sources(${PROJECT_NAME} PRIVATE src/utils/ec_heap_monitor.cpp)
-
-    target_compile_definitions(${PROJECT_NAME} PUBLIC ENABLE_HEAP_MONITOR
-    )
-
-    target_link_options(${PROJECT_NAME} INTERFACE
-        -Wl,--wrap=malloc
-        -Wl,--wrap=calloc
-        -Wl,--wrap=realloc
-        -Wl,--wrap=aligned_alloc
-        -Wl,--wrap=posix_memalign
-        -Wl,--wrap=free
-    )
-    
-endif()
 
 target_include_directories(${PROJECT_NAME} PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
                                                   "$<INSTALL_INTERFACE:include/ecat-client-advr/${PROJECT_NAME}>")            
