@@ -119,11 +119,22 @@ class EcZmqClient {
 
             const std::string topic = std::to_string(slave_id);
 
-            if (!_dealer->send(zmq::buffer(topic),zmq::send_flags::sndmore)) {
+            const auto topic_sent = _dealer->send(zmq::buffer(topic),
+                                                  zmq::send_flags::sndmore | 
+                                                  zmq::send_flags::dontwait);
+
+            if (!topic_sent)
+                return false;
+
+            const auto payload_sent = _dealer->send(payload_frame, zmq::send_flags::dontwait);
+
+            if (!payload_sent) {
+                // Handle the incomplete multipart send; don't silently start
+                // another message on this socket.
                 return false;
             }
-            
-            return _dealer->send(payload_frame,zmq::send_flags::none).has_value();
+
+            return true;
         }
 
     private:

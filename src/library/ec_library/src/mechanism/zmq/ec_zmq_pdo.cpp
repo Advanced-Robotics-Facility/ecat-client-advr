@@ -50,13 +50,15 @@ void EcZmqClient::init_dealer(const std::string& uri)
         auto dealer = std::make_unique<zmq::socket_t>(*EcZmqPdoContext::pdo_context,
                                                        zmq::socket_type::dealer);
 
-        dealer->set(zmq::sockopt::linger,0);
+        dealer->set(zmq::sockopt::linger,0); //close immediately and discard messages still queued
 
         dealer->set(zmq::sockopt::sndtimeo,100);
 
         dealer->set(zmq::sockopt::rcvtimeo,100);
 
         dealer->set(zmq::sockopt::routing_id, "zmq_client");
+
+        dealer->set(zmq::sockopt::immediate, 1); // not to queue new messages for connections that haven’t fully connected
 
         printf("...connecting to dealer zmq uri: [%s]\n",uri.c_str());
         dealer->connect(uri);
