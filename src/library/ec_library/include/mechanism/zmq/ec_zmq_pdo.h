@@ -88,53 +88,64 @@ class EcZmqClient {
         }
 
         template<typename ProtoPdo>
-        bool send(std::uint32_t slave_id,const ProtoPdo& pb_tx_pdo)
+        bool add_sample(std::uint32_t slave_id, const ProtoPdo& pb_tx_pdo)
         {
-            if (!_dealer) {
-                return false;
-            }
-
             const std::size_t payload_size = pb_tx_pdo.ByteSizeLong();
-            const std::size_t frame_size = PROTO_HEADER_BYTES + payload_size;
 
-            if (payload_size == 0 || frame_size > PB_MAX_BYTES) {
+            if (payload_size == 0 ||
+                payload_size > PB_MAX_BYTES - PROTO_HEADER_BYTES ||
+                payload_size > static_cast<std::size_t>(INT_MAX))
                 return false;
-            }
 
-            zmq::message_t payload_frame(frame_size);
-
-            auto* buffer = static_cast<std::uint8_t*>(payload_frame.data());
+            const std::size_t frame_size = PROTO_HEADER_BYTES + payload_size;
+            std::vector<std::uint8_t> frame(frame_size);
 
             const auto payload_u32 = static_cast<std::uint32_t>(payload_size);
+            frame[0] = static_cast<std::uint8_t>( payload_u32        & 0xFFu);
+            frame[1] = static_cast<std::uint8_t>((payload_u32 >>  8) & 0xFFu);
+            frame[2] = static_cast<std::uint8_t>((payload_u32 >> 16) & 0xFFu);
+            frame[3] = static_cast<std::uint8_t>((payload_u32 >> 24) & 0xFFu);
 
-            // Four-byte little-endian payload length.
-            buffer[0] = static_cast<std::uint8_t>(payload_u32 & 0xFFu);
-            buffer[1] = static_cast<std::uint8_t>((payload_u32 >> 8u) & 0xFFu);
-            buffer[2] = static_cast<std::uint8_t>((payload_u32 >> 16u) & 0xFFu);
-            buffer[3] = static_cast<std::uint8_t>((payload_u32 >> 24u) & 0xFFu);
-
-            if (!pb_tx_pdo.SerializeToArray(buffer + PROTO_HEADER_BYTES,static_cast<int>(payload_size))) {
-                return false;
-            }
-
-            const std::string topic = std::to_string(slave_id);
-
-            const auto topic_sent = _dealer->send(zmq::buffer(topic),
-                                                  zmq::send_flags::sndmore | 
-                                                  zmq::send_flags::dontwait);
-
-            if (!topic_sent)
+            if (!pb_tx_pdo.SerializeToArray(frame.data() + PROTO_HEADER_BYTES,static_cast<int>(payload_size)))
                 return false;
 
-            const auto payload_sent = _dealer->send(payload_frame, zmq::send_flags::dontwait);
-
-            if (!payload_sent) {
-                // Handle the incomplete multipart send; don't silently start
-                // another message on this socket.
-                return false;
-            }
-
+            _slave_id_v.push_back(slave_id);
+            _payload_size_v.push_back(static_cast<std::uint32_t>(frame_size));
+            _payload_v.insert(_payload_v.end(), frame.begin(), frame.end());
             return true;
+        }
+
+        bool send()
+        {
+            bool sent = false;
+
+            if (_dealer && !_slave_id_v.empty() &&
+                _slave_id_v.size() == _payload_size_v.size() &&
+                !_payload_v.empty()){
+
+                const auto more =
+                    zmq::send_flags::sndmore | zmq::send_flags::dontwait;
+
+                const std::size_t id_bytes =
+                    _slave_id_v.size() * sizeof(std::uint32_t);
+
+                
+                const std::size_t size_bytes =
+                    _payload_size_v.size() * sizeof(std::uint32_t);
+
+                if(_dealer->send(zmq::buffer(_slave_id_v.data(), id_bytes), more)){
+                    if(_dealer->send(zmq::buffer(_payload_size_v.data(), size_bytes), more)){
+                        sent = _dealer->send(
+                            zmq::buffer(_payload_v.data(), _payload_v.size()),
+                            zmq::send_flags::dontwait).has_value();
+                    }
+                }
+            }
+
+            _slave_id_v.clear();
+            _payload_size_v.clear();
+            _payload_v.clear();
+            return sent;
         }
 
     private:
@@ -155,6 +166,10 @@ class EcZmqClient {
         std::string _dealer_uri = "";
         std::unique_ptr<zmq::socket_t> _dealer;
         void init_dealer( const std::string& dealer_uri);
+
+        std::vector<std::uint32_t> _slave_id_v;
+        std::vector<std::uint32_t> _payload_size_v;
+        std::vector<std::uint8_t>  _payload_v;
 };
 
 inline EcZmqClient& zmq_client()

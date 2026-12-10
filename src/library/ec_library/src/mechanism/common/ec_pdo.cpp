@@ -283,6 +283,10 @@ void EcPdo<T>::write_pdo()
     write_esc_pdo(DeviceCtrlType::GRIPPER, _gripper_pdo_map, _gripper_reference_map, CtrlIndex<-1>{});  // no ctrl mode
     write_esc_pdo(DeviceCtrlType::IMU,     _imu_pdo_map,     _imu_reference_map,     CtrlIndex<-1>{});  // no ctrl mode
     write_esc_pdo(DeviceCtrlType::POW,     _pow_pdo_map,     _pow_reference_map,     CtrlIndex<-1>{});  // no ctrl mode
+
+    if(_protocol!="shm"){
+        zmq_client().send();
+    }
 }
 
 template class EcPdo<EcShmPdo>;

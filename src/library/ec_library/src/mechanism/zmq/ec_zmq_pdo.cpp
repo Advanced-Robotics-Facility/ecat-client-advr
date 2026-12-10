@@ -167,5 +167,5 @@ int EcZmqPdo::write()
     header->set_str_id(_id_str);
     header->set_index(_id);
 
-    return zmq_client().send(_id,pb_tx_pdos);
+    return zmq_client().add_sample(_id,pb_tx_pdos);
 }
