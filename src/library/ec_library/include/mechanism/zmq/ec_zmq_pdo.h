@@ -1,11 +1,8 @@
 #ifndef __EC_ZMQ_PDO__
 #define __EC_ZMQ_PDO__
 
-#include <charconv>
+#include<shm_types.hpp>
 #include "mechanism/zmq/ec_zmq_context.h"
-
-inline constexpr std::size_t PROTO_HEADER_BYTES = sizeof(std::uint32_t);
-static constexpr size_t PB_MAX_BYTES = 512;
 
 class EcZmqClient {
     public:
@@ -27,62 +24,101 @@ class EcZmqClient {
         template<typename Dispatch>
         void recv(Dispatch&& dispatch_to_slave)
         {
-            if (!_subscriber) {
+            if (!_subscriber)
                 throw std::runtime_error("subscriber not initialized");
-            }
-        
-            while (true) {
-                const auto sub_id_result = _subscriber->recv(_zmq_sub_slot.zmq_sub_id, zmq::recv_flags::dontwait);
 
-                if (!sub_id_result) {
-                    break; // Socket queue completely drained
-                }
-        
-                if (!_zmq_sub_slot.zmq_sub_id.more()) {
-                    continue;
-                }
-        
-                const auto sub_msg_result = _subscriber->recv(_zmq_sub_slot.zmq_sub_msg,zmq::recv_flags::none);
-        
-                if (!sub_msg_result) {
+            while (true) {
+                zmq::message_t id_frame;
+                zmq::message_t payload_size_frame;
+                zmq::message_t payload_frame;
+
+                // Frame 1: IDs.
+                if (!_subscriber->recv(id_frame, zmq::recv_flags::dontwait))
                     break;
-                }
-        
-                const auto* first = static_cast<const char*>(_zmq_sub_slot.zmq_sub_id.data());
-                const auto* last  = first + _zmq_sub_slot.zmq_sub_id.size();
-        
-                const auto result = std::from_chars(first, last, _zmq_sub_slot.slave_id);
-        
-                if (result.ec != std::errc{} || result.ptr != last) {
-                    _zmq_sub_slot.slave_id = 0;
-                }
-        
-                if(_zmq_sub_slot.slave_id == 0){
+                if (!id_frame.more())
                     continue;
+
+                // Frame 2: one size per ID.
+                if (!_subscriber->recv(payload_size_frame, zmq::recv_flags::none))
+                    return;
+                if (!payload_size_frame.more())
+                    continue;
+
+                // Frame 3: concatenated payload bytes.
+                if (!_subscriber->recv(payload_frame, zmq::recv_flags::none))
+                    return;
+                if (payload_frame.more())
+                    continue;
+
+                if (id_frame.size() == 0 ||
+                    id_frame.size() % sizeof(std::uint32_t) != 0 ||
+                    payload_size_frame.size() % sizeof(std::uint32_t) != 0)
+                    continue;
+
+                const std::size_t id_count =
+                    id_frame.size() / sizeof(std::uint32_t);
+                const std::size_t payload_size_count =
+                    payload_size_frame.size() / sizeof(std::uint32_t);
+
+                std::vector<std::uint32_t> slave_ids(id_count);
+                std::vector<std::uint32_t> payload_sizes(payload_size_count);
+
+                std::memcpy(slave_ids.data(), id_frame.data(), id_frame.size());
+                std::memcpy(payload_sizes.data(),
+                            payload_size_frame.data(),
+                            payload_size_frame.size());
+
+                if (payload_sizes.size() != slave_ids.size())
+                    continue;
+
+                const auto* payload =
+                    static_cast<const std::uint8_t*>(payload_frame.data());
+
+                // Check all sizes before dispatching any PDO.
+                std::size_t total_size = 0;
+                bool valid = true;
+
+                for (const std::uint32_t size : payload_sizes) {
+                    if (size == 0 || size > payload_frame.size() - total_size) {
+                        valid = false;
+                        break;
+                    }
+                    total_size += size;
                 }
-        
-                dispatch_to_slave(_zmq_sub_slot);
+
+                if (!valid || total_size != payload_frame.size())
+                    continue;
+
+                std::size_t offset = 0;
+
+                for (std::size_t i = 0; i < slave_ids.size(); ++i) {
+                    _zmq_sub_slot.slave_id = slave_ids[i];
+                    _zmq_sub_slot.data = payload + offset;
+                    _zmq_sub_slot.size = payload_sizes[i];
+
+                    dispatch_to_slave(_zmq_sub_slot);
+                    offset += payload_sizes[i];
+                }
             }
         }
 
         template<typename ProtoPdo>
         int extract_rx_pdo(ProtoPdo& pb_rx_pdo)
         {
-            const std::size_t frame_size = _zmq_sub_slot.zmq_sub_msg.size();
+            const std::size_t frame_size = _zmq_sub_slot.size;
 
-            if (frame_size <= PROTO_HEADER_BYTES) {
+            if (_zmq_sub_slot.data == nullptr || frame_size <= PROTO_FRAME_HEADER_BYTES)
                 return -1;
-            }
 
-            const std::size_t payload_size = frame_size - PROTO_HEADER_BYTES;
+            const std::size_t payload_size = frame_size - PROTO_FRAME_HEADER_BYTES;
 
-            const auto* frame = static_cast<const std::uint8_t*>(_zmq_sub_slot.zmq_sub_msg.data());
+            if (payload_size > static_cast<std::size_t>(INT_MAX))
+                return -1;
 
             pb_rx_pdo.Clear();
 
-            if (!pb_rx_pdo.ParseFromArray(frame + PROTO_HEADER_BYTES,static_cast<int>(payload_size))) {
+            if (!pb_rx_pdo.ParseFromArray(_zmq_sub_slot.data + PROTO_FRAME_HEADER_BYTES,static_cast<int>(payload_size)))
                 return -1;
-            }
 
             return static_cast<int>(payload_size);
         }
@@ -93,11 +129,11 @@ class EcZmqClient {
             const std::size_t payload_size = pb_tx_pdo.ByteSizeLong();
 
             if (payload_size == 0 ||
-                payload_size > PB_MAX_BYTES - PROTO_HEADER_BYTES ||
+                payload_size > PROTO_MAX_BYTES - PROTO_FRAME_HEADER_BYTES ||
                 payload_size > static_cast<std::size_t>(INT_MAX))
                 return false;
 
-            const std::size_t frame_size = PROTO_HEADER_BYTES + payload_size;
+            const std::size_t frame_size = PROTO_FRAME_HEADER_BYTES + payload_size;
             std::vector<std::uint8_t> frame(frame_size);
 
             const auto payload_u32 = static_cast<std::uint32_t>(payload_size);
@@ -106,7 +142,7 @@ class EcZmqClient {
             frame[2] = static_cast<std::uint8_t>((payload_u32 >> 16) & 0xFFu);
             frame[3] = static_cast<std::uint8_t>((payload_u32 >> 24) & 0xFFu);
 
-            if (!pb_tx_pdo.SerializeToArray(frame.data() + PROTO_HEADER_BYTES,static_cast<int>(payload_size)))
+            if (!pb_tx_pdo.SerializeToArray(frame.data() + PROTO_FRAME_HEADER_BYTES,static_cast<int>(payload_size)))
                 return false;
 
             _slave_id_v.push_back(slave_id);
@@ -151,10 +187,10 @@ class EcZmqClient {
     private:
         EcZmqClient();
 
-        struct ZmqSubSlot{
-            uint32_t slave_id;
-            zmq::message_t zmq_sub_id;
-            zmq::message_t zmq_sub_msg;
+        struct ZmqSubSlot {
+            std::uint32_t slave_id{0};
+            const std::uint8_t* data{nullptr};
+            std::size_t size{0};
         };
         ZmqSubSlot _zmq_sub_slot = {};
         
