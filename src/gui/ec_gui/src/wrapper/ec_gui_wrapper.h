@@ -24,6 +24,7 @@ public:
         SSI device_info;
         SRD_SDO sdo_map;
         EcGuiSlider::device_ctrl_t device_ctrl;
+        bool esc_calib_mode;
     };
 
     typedef std::shared_ptr<EcGuiWrapper> Ptr;

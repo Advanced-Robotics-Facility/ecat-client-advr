@@ -310,9 +310,11 @@ void EcGuiStart::restart_gui()
 {
     add_device();
     enable_ec_system();
-    for (auto &[device_id, device_type, device_pos] : _ec_wrapper_info.device_info){
-        if(ec_motors().count(device_type) > 0)
-            setup_motor_device(device_id, device_type);
+    if(_ec_wrapper_info.esc_calib_mode){
+        for (auto &[device_id, device_type, device_pos] : _ec_wrapper_info.device_info){
+            if(ec_motors().count(device_type) > 0)
+                setup_motor_device(device_id, device_type);
+        }
     }
     _ec_gui_wrapper->restart_gui_wrapper(_ec_wrapper_info);
 }
@@ -465,23 +467,53 @@ void EcGuiStart::scan_device()
 {
     // Prevent starting multiple scans simultaneously
     if (_scan_device_fun.isRunning()) return;
+
     
+    QMessageBox box(this);
+    box.setText(tr("Read telemetry only?"));
+    box.setIconPixmap(QPixmap(":/icon/Help-browser.png"));
+    box.setStandardButtons(QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel);
+    box.setDefaultButton(QMessageBox::No);
+    box.setEscapeButton(box.button(QMessageBox::Cancel));
+    box.button(QMessageBox::Cancel)->hide();
+
+    QScreen *screen = this->screen();
+    if (!screen)
+        screen = QGuiApplication::primaryScreen();
+
+    box.adjustSize();
+    const QRect area = screen->availableGeometry();
+    box.move(area.center() - box.rect().center());
+
+    const auto answer = box.exec();
+
+    if (answer == QMessageBox::Cancel){
+        return;
+    }
+
+    _ec_wrapper_info.esc_calib_mode = true;  
+    if (answer == QMessageBox::Yes) {
+        _ec_wrapper_info.esc_calib_mode = false; 
+    }
+
     _scan_device_fun= QtConcurrent::run([this](){
         
         _scan_device_btn->setEnabled(false);
-
+        
         if(!_ec_wrapper_info.client->retrieve_slaves_info(_ec_wrapper_info.device_info)){
             QMetaObject::invokeMethod(this, &EcGuiStart::error_on_scannig,Qt::QueuedConnection);
             _scan_device_btn->setEnabled(true);
             return;
         }
-
-        for (auto &[device_id, device_type, device_pos] : _ec_wrapper_info.device_info){
-            RR_SDOS rr_sdo;
-            if (_ec_wrapper_info.client->retrieve_all_sdo(device_id, rr_sdo)){
-                QMetaObject::invokeMethod(this, [=](){
-                    _ec_wrapper_info.sdo_map[device_id] = rr_sdo;
-                }, Qt::QueuedConnection);
+   
+        if(_ec_wrapper_info.esc_calib_mode){  
+            for (auto &[device_id, device_type, device_pos] : _ec_wrapper_info.device_info){
+                RR_SDOS rr_sdo;
+                if (_ec_wrapper_info.client->retrieve_all_sdo(device_id, rr_sdo)){
+                    QMetaObject::invokeMethod(this, [=](){
+                        _ec_wrapper_info.sdo_map[device_id] = rr_sdo;
+                    }, Qt::QueuedConnection);
+                }
             }
         }
 
@@ -498,11 +530,23 @@ void EcGuiStart::scan_device()
 void EcGuiStart::onScanDeviceReleased()
 {
     if(!_ec_wrapper_info.device_info.empty()){
-        QMessageBox::StandardButton reply;
-        QMessageBox msgBox;
-        reply = msgBox.warning(this,msgBox.windowTitle(),tr("EtherCAT device(s) already scanned.\n"
-                               "Do you want to rescan?"),
-                                QMessageBox::Yes|QMessageBox::No);
+        QMessageBox msgBox(this);
+        msgBox.setIcon(QMessageBox::Warning);
+        msgBox.setText(tr("EtherCAT device(s) already scanned.\n"
+                        "Do you want to rescan?"));
+        msgBox.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+        msgBox.setDefaultButton(QMessageBox::No);
+
+        QScreen *screen = this->screen();
+        if (!screen)
+            screen = QGuiApplication::primaryScreen();
+
+        msgBox.adjustSize();
+        const QRect area = screen->availableGeometry();
+        msgBox.move(area.center() - msgBox.rect().center());
+
+        const int reply = msgBox.exec();
+
         if(reply == QMessageBox::Yes) {
             if(!_ec_gui_wrapper->get_wrapper_send_sts() && 
                !_ec_gui_wrapper->get_wrapper_cmd_sts()){

@@ -173,10 +173,13 @@ void EcGuiWrapper::restart_gui_wrapper(ec_wrapper_info_t ec_wrapper_info)
     _ec_wrapper_info = ec_wrapper_info;
 
     _ec_logger->init_mat_logger(_ec_wrapper_info.device_info);
+
+    if(_ec_wrapper_info.esc_calib_mode){
     
-    _ec_gui_slider->create_sliders(_ec_wrapper_info.device_info,_ec_wrapper_info.device_ctrl);
-    
-    _ec_gui_cmd->restart_ec_gui_cmd(_ec_wrapper_info.client);
+        _ec_gui_slider->create_sliders(_ec_wrapper_info.device_info,_ec_wrapper_info.device_ctrl);
+        
+        _ec_gui_cmd->restart_ec_gui_cmd(_ec_wrapper_info.client);
+    }
     
     _ec_gui_pdo->restart_ec_gui_pdo(_ec_wrapper_info.client,_ec_logger);
     
